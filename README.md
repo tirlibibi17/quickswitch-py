@@ -1,0 +1,71 @@
+# QuickSwitch.py
+
+Jump Windows Open/Save file dialogs to folders that are open in File Explorer.
+
+A small, single-file Python tool for Windows 10 and 11, inspired by the
+[QuickSwitch](https://github.com/gepruts/QuickSwitch) AutoHotkey script and
+written from scratch. It only supports File Explorer, including Windows 11 tabs.
+
+![icon](docs/icon_preview.png)
+
+## Features
+
+- **Folder menu**: in any Open/Save dialog, press **Ctrl+Q** to get a menu
+  of every folder open in Explorer, most recently used first. Pick one and
+  the dialog jumps there.
+- **Auto switch**: switch to an Explorer window, browse to a folder, switch
+  back to the dialog and it follows you. Can be turned off globally or per
+  application.
+- **On open**: optionally jump to the last Explorer folder, or show the menu,
+  as soon as a dialog opens.
+- **Tray icon**: runs hidden, with settings, *Start with Windows*, the log
+  file and Exit in the notification-area menu.
+- The hotkey is only registered while a file dialog is active, so it never
+  steals Ctrl+Q from other apps.
+
+## Requirements
+
+- Windows 10 or 11
+- Python 3.8+ and pywin32: `pip install -r requirements.txt`
+
+## Usage
+
+```
+python quickswitch.py            # starts hidden (relaunches with pythonw.exe)
+python quickswitch.py --console  # stays in the console and prints the log
+```
+
+Settings: `%APPDATA%\QuickSwitchPy\config.json` (use *Edit settings file* and
+*Reload settings* in the tray menu). Log: `%APPDATA%\QuickSwitchPy\quickswitch.log`.
+
+```json
+{
+  "hotkey": "ctrl+q",
+  "auto_switch": true,
+  "switch_on_open": true,
+  "menu_on_open": false,
+  "auto_switch_disabled_apps": []
+}
+```
+
+## Icon
+
+The tray icon is embedded in the script. To use another one, put a
+`quickswitch.ico` next to the script (or the .exe). `tools/make_icon.py`
+regenerates the default icon (needs Pillow).
+
+## Build an .exe
+
+```
+pip install pyinstaller
+pyinstaller --onefile --noconsole --icon quickswitch.ico --name QuickSwitch quickswitch.py
+```
+
+The result is `dist\QuickSwitch.exe`. If antivirus software flags the
+single-file build, use `--onedir` instead of `--onefile`.
+
+## Limitations
+
+- File Explorer only (no Total Commander, Directory Opus, XYPlorer).
+- Virtual locations (This PC, Recycle Bin) are skipped.
+- Apps with non-standard file dialogs are not detected.
