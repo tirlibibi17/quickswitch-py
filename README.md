@@ -56,13 +56,23 @@ regenerates the default icon (needs Pillow).
 
 ## Download
 
-Ready-made `QuickSwitch.exe` builds are on the
-[Releases](../../releases) page (no Python needed).
+Ready-made builds are on the [Releases](../../releases) page (no Python
+needed):
+
+- **QuickSwitch-Setup-x.y.z.exe**: installer. Installs for the current user
+  without admin rights, adds a Start menu shortcut, can start QuickSwitch with
+  Windows, and has an uninstaller (Settings > Apps). Your settings in
+  `%APPDATA%\QuickSwitchPy` are kept when uninstalling.
+- **QuickSwitch.exe**: portable version, just run it.
+
+The *Source code* archives on each release are added by GitHub automatically.
 
 ## Build an .exe
 
-GitHub Actions builds the exe on every push (see the *Actions* tab, artifact
-`QuickSwitch`). Pushing a tag such as `v1.0.0` publishes it as a release.
+GitHub Actions builds the exe and the installer on every push (see the
+*Actions* tab, artifact `QuickSwitch-...`). Pushing a tag such as `v1.0.0`, or
+publishing a release on GitHub, attaches both to the release. The installer
+script is `installer/quickswitch.iss` ([Inno Setup](https://jrsoftware.org/isinfo.php) 6).
 
 To build it yourself:
 
