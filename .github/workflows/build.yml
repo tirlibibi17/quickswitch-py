@@ -81,4 +81,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release create "${{ steps.version.outputs.tag }}" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe --title "QuickSwitch ${{ steps.version.outputs.tag }}" --generate-notes
+        # Publishing a release on GitHub's website also creates its tag, which
+        # starts this run too: the "release" run attaches the files, so skip.
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists (published on GitHub's website); the release run attaches the files."
+          else
+            gh release create "$tag" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe --title "QuickSwitch $tag" --generate-notes
+          fi
