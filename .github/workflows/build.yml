@@ -1,11 +1,14 @@
 name: Build exe
 
 # Builds QuickSwitch.exe on every push to main and on demand.
-# Pushing a tag like v1.0.0 also publishes the exe as a GitHub release.
+# Pushing a tag like v1.0.0, or publishing a release on GitHub's website,
+# attaches the exe to that release.
 on:
   push:
     branches: [main]
     tags: ["v*"]
+  release:
+    types: [published]
   pull_request:
   workflow_dispatch:
 
@@ -39,8 +42,14 @@ jobs:
           name: QuickSwitch
           path: dist/QuickSwitch.exe
 
-      - name: Publish release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach exe to the release created on GitHub's website
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/QuickSwitch.exe --clobber
+
+      - name: Publish release for a pushed tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "${{ github.ref_name }}" dist/QuickSwitch.exe --title "QuickSwitch ${{ github.ref_name }}" --generate-notes
