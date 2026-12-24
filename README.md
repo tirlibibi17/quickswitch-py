@@ -54,7 +54,17 @@ The tray icon is embedded in the script. To use another one, put a
 `quickswitch.ico` next to the script (or the .exe). `tools/make_icon.py`
 regenerates the default icon (needs Pillow).
 
+## Download
+
+Ready-made `QuickSwitch.exe` builds are on the
+[Releases](../../releases) page (no Python needed).
+
 ## Build an .exe
+
+GitHub Actions builds the exe on every push (see the *Actions* tab, artifact
+`QuickSwitch`). Pushing a tag such as `v1.0.0` publishes it as a release.
+
+To build it yourself:
 
 ```
 pip install pyinstaller
@@ -69,3 +79,7 @@ single-file build, use `--onedir` instead of `--onefile`.
 - File Explorer only (no Total Commander, Directory Opus, XYPlorer).
 - Virtual locations (This PC, Recycle Bin) are skipped.
 - Apps with non-standard file dialogs are not detected.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

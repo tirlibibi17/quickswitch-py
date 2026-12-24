@@ -1,0 +1,46 @@
+name: Build exe
+
+# Builds QuickSwitch.exe on every push to main and on demand.
+# Pushing a tag like v1.0.0 also publishes the exe as a GitHub release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # needed to create releases on tags
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Check the script compiles
+        run: python -m py_compile quickswitch.py
+
+      - name: Build exe
+        run: pyinstaller --onefile --noconsole --icon quickswitch.ico --name QuickSwitch quickswitch.py
+
+      - name: Upload exe as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickSwitch
+          path: dist/QuickSwitch.exe
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/QuickSwitch.exe --title "QuickSwitch ${{ github.ref_name }}" --generate-notes
