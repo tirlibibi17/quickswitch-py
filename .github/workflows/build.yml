@@ -41,6 +41,8 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
+          # Read by the app (menu and update check)
+          echo "__version__ = \"${tag#v}\"" > quickswitch_version.py
 
       - name: Install dependencies
         run: |
@@ -51,7 +53,10 @@ jobs:
         run: python -m py_compile quickswitch.py
 
       - name: Build exe
-        run: pyinstaller --onefile --noconsole --icon quickswitch.ico --name QuickSwitch quickswitch.py
+        run: >
+          pyinstaller --onefile --noconsole --icon quickswitch.ico --name QuickSwitch
+          --hidden-import updater --hidden-import quickswitch_version
+          quickswitch.py
 
       - name: Build installer
         shell: pwsh
@@ -63,6 +68,15 @@ jobs:
           & $iscc "/DMyAppVersion=${{ steps.version.outputs.number }}" installer\quickswitch.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Checksums
+        # updater.py checks the downloaded installer against this file
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\QuickSwitch.exe, dist\QuickSwitch-Setup-*.exe | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -70,13 +84,14 @@ jobs:
           path: |
             dist/QuickSwitch.exe
             dist/QuickSwitch-Setup-*.exe
+            dist/SHA256SUMS.txt
 
       - name: Attach files to the release created on GitHub's website
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release upload "${{ steps.version.outputs.tag }}" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe --clobber
+        run: gh release upload "${{ steps.version.outputs.tag }}" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe dist/SHA256SUMS.txt --clobber
 
       - name: Publish release for a pushed tag
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -93,5 +108,5 @@ jobs:
             # Notes from the git history (a release created here does not start
             # the "Release notes" workflow, so they are written now)
             python tools/release_notes.py "$tag" > release-notes.md
-            gh release create "$tag" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe --title "QuickSwitch $tag" --notes-file release-notes.md
+            gh release create "$tag" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe dist/SHA256SUMS.txt --title "QuickSwitch $tag" --notes-file release-notes.md
           fi

@@ -67,6 +67,17 @@ needed):
 
 The *Source code* archives on each release are added by GitHub automatically.
 
+### Updates
+
+The installed version checks for a new release once a day, and
+**Check for updates...** in the tray menu checks at once (it also shows the
+running version). When a new version is out, QuickSwitch offers to install it,
+to show what's new, or to wait. Installing downloads the installer, checks
+it against the `SHA256SUMS.txt` file published with the release, installs
+it with your previous choices and restarts QuickSwitch. The portable version
+opens the release page instead (it cannot replace itself while running).
+The check goes to github.com only; when offline it stays silent.
+
 Each release lists its changes, taken from the commit history, then the
 changes of every earlier release of the same major version
 (`tools/release_notes.py`). There is no need to click *Generate release

@@ -25,6 +25,8 @@ Run:          python quickswitch.py            starts hidden (relaunches
                                                prints the log there
 Custom icon:  put a quickswitch.ico next to this script.
 Log file:     %APPDATA%\\QuickSwitchPy\\quickswitch.log
+Updates:      checked once a day (installed version), or with "Check for
+              updates..." in the tray menu (updater.py).
 """
 
 import ctypes
@@ -91,17 +93,28 @@ CMD_AUTOSTART = 20
 CMD_EDIT_CONFIG = 21
 CMD_RELOAD = 22
 CMD_OPEN_LOG = 23
+CMD_CHECK_UPDATES = 24
 CMD_EXIT = 99
 
 WM_APP_TRAY = win32con.WM_APP + 2
+WM_APP_QUIT = win32con.WM_APP + 3       # posted by the updater thread before installing
 TRAY_ID = 1
 
 FROZEN = getattr(sys, "frozen", False)  # packaged as an .exe (PyInstaller)
+REPO = "tirlibibi17/quickswitch-py"
+INSTALLER_NAME = "QuickSwitch-Setup-{version}.exe"   # release file name
+
+# quickswitch_version.py is written by the release build (GitHub Actions)
+try:
+    from quickswitch_version import __version__
+except ImportError:
+    __version__ = "dev"
 # The .exe itself when packaged, this .py file otherwise
 SCRIPT_PATH = sys.executable if FROZEN else os.path.abspath(__file__)
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "QuickSwitchPy")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 LOG_PATH = os.path.join(CONFIG_DIR, "quickswitch.log")
+UPDATE_STATE_PATH = os.path.join(CONFIG_DIR, "update.json")  # last automatic update check
 
 
 # --------------------------------------------------------------------------
@@ -499,6 +512,14 @@ class QuickSwitch:
         self._dialog_ok = set()
         user32.SetTimer(self.hwnd, TIMER_ID, 200, None)
 
+        from updater import Updater
+        # quit_app posts a message: the updater runs in its own thread
+        self.updater = Updater(
+            "QuickSwitch", REPO, __version__, INSTALLER_NAME, UPDATE_STATE_PATH,
+            quit_app=lambda: win32gui.PostMessage(self.hwnd, WM_APP_QUIT, 0, 0),
+            log=log)
+        self.updater.start_daily_check()
+
         # Tray icon (re-added if Explorer restarts and the taskbar is rebuilt)
         self.taskbar_created_msg = win32gui.RegisterWindowMessage("TaskbarCreated")
         self.icon = load_tray_icon()
@@ -588,6 +609,10 @@ class QuickSwitch:
             if msg == WM_APP_TRAY:
                 if lparam in (win32con.WM_LBUTTONUP, win32con.WM_RBUTTONUP):
                     self.show_tray_menu()
+                return 0
+            if msg == WM_APP_QUIT:
+                log("closing for an update")
+                self.quit()
                 return 0
             if msg == self.taskbar_created_msg:
                 self.add_tray_icon()
@@ -728,6 +753,8 @@ class QuickSwitch:
         win32gui.AppendMenu(menu, win32con.MF_STRING, CMD_EDIT_CONFIG, "Edit settings file...")
         win32gui.AppendMenu(menu, win32con.MF_STRING, CMD_RELOAD, "Reload settings")
         win32gui.AppendMenu(menu, win32con.MF_STRING, CMD_OPEN_LOG, "Open log")
+        win32gui.AppendMenu(menu, win32con.MF_STRING, CMD_CHECK_UPDATES,
+                            f"Check for updates...  ({__version__})")
         win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, "")
         win32gui.AppendMenu(menu, win32con.MF_STRING, CMD_EXIT, "Exit QuickSwitch")
         x, y = win32gui.GetCursorPos()
@@ -777,6 +804,8 @@ class QuickSwitch:
         elif cmd == CMD_OPEN_LOG:
             if os.path.exists(LOG_PATH):
                 os.startfile(LOG_PATH)
+        elif cmd == CMD_CHECK_UPDATES:
+            self.updater.check_in_background(manual=True)
         elif cmd == CMD_EXIT:
             self.quit()
 
