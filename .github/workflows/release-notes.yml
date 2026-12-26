@@ -1,0 +1,38 @@
+name: Release notes
+
+# Writes the release notes from the git history: the changes of this
+# version (with details), then every earlier release of the same major
+# version. Text written by hand on the release page is kept under "Notes".
+#  - Runs by itself when a release is published on GitHub's website.
+#  - To refresh an existing release: Actions > Release notes > Run workflow,
+#    and give its tag (for example 1.1.0).
+# Runs on Linux in a few seconds, without building anything.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to update (for example 1.1.0 or v1.2.0)"
+        required: true
+
+permissions:
+  contents: write  # needed to edit the release text
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history and tags
+
+      - name: Write the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release view "$TAG" --json body --jq .body > existing.md
+          python3 tools/release_notes.py "$TAG" --existing existing.md > release-notes.md
+          gh release edit "$TAG" --notes-file release-notes.md
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"

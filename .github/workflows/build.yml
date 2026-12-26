@@ -21,6 +21,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history and tags, for the release notes
 
       - uses: actions/setup-python@v5
         with:
@@ -88,5 +90,8 @@ jobs:
           if gh release view "$tag" > /dev/null 2>&1; then
             echo "Release $tag already exists (published on GitHub's website); the release run attaches the files."
           else
-            gh release create "$tag" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe --title "QuickSwitch $tag" --generate-notes
+            # Notes from the git history (a release created here does not start
+            # the "Release notes" workflow, so they are written now)
+            python tools/release_notes.py "$tag" > release-notes.md
+            gh release create "$tag" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe --title "QuickSwitch $tag" --notes-file release-notes.md
           fi
