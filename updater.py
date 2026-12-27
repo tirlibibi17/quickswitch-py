@@ -40,6 +40,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 import webbrowser
 
@@ -72,6 +73,9 @@ MESSAGES = {
         "download_failed": "The update could not be downloaded:\n{error}\n\n"
                            "The release page will open instead.",
         "start_failed": "The installer could not be started:\n{error}",
+        "not_ready": "{app} {latest} has been published, but its files are not "
+                     "attached yet (missing: {missing}).\n\n"
+                     "The release is probably still being built: try again in a few minutes.",
     },
     "fr": {
         "check_failed": "Impossible de vérifier les mises à jour :\n{error}",
@@ -88,6 +92,10 @@ MESSAGES = {
         "download_failed": "La mise à jour n'a pas pu être téléchargée :\n{error}\n\n"
                            "La page de la version va s'ouvrir.",
         "start_failed": "L'installeur n'a pas pu être lancé :\n{error}",
+        "not_ready": "{app} {latest} a été publiée, mais ses fichiers ne sont pas "
+                     "encore joints (manquants : {missing}).\n\n"
+                     "La version est sans doute encore en cours de construction : "
+                     "réessayez dans quelques minutes.",
     },
 }
 
@@ -211,6 +219,14 @@ class Updater:
                     self._message(self._t("up_to_date"), MB_ICONINFORMATION)
                 return
 
+            missing = self._missing_files(tag)
+            if missing:
+                self.log(f"update {number} not ready, missing: {', '.join(missing)}")
+                if manual:
+                    self._message(self._t("not_ready", latest=number,
+                                          missing=", ".join(missing)), MB_ICONINFORMATION)
+                return
+
             if self.ask:
                 choice = self.ask(number, lambda: self.release_notes(tag))
                 answer = {"install": IDYES, "page": IDNO}.get(choice, 0)
@@ -245,22 +261,57 @@ class Updater:
         """Tag of the latest release, from the redirect of /releases/latest."""
         request = urllib.request.Request(
             f"https://github.com/{self.repo}/releases/latest", method="HEAD",
-            headers={"User-Agent": f"{self.app_name}/{self.current}"})
+            headers=self._headers())
         with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
             final_url = response.geturl()
         match = re.search(r"/releases/tag/([^/?#]+)$", final_url)
         return urllib.parse.unquote(match.group(1)) if match else None
 
+    def _headers(self):
+        # no-cache: ask proxies on the way (company proxies especially) not to
+        # answer from their cache, e.g. a 404 kept from before the upload
+        return {"User-Agent": f"{self.app_name}/{self.current}",
+                "Cache-Control": "no-cache", "Pragma": "no-cache"}
+
+    def _release_files(self, tag):
+        """{file name: download url} of the files the installer needs."""
+        base = f"https://github.com/{self.repo}/releases/download/{urllib.parse.quote(tag)}/"
+        name = self.installer_name.format(version=tag.lstrip("v"))
+        return {name: base + urllib.parse.quote(name),
+                "SHA256SUMS.txt": base + "SHA256SUMS.txt"}
+
+    def _missing_files(self, tag):
+        """Names of the release files that GitHub does not have yet (404).
+
+        A release is live as soon as it is published on the website, but the
+        build attaches its files only minutes later. Other errors (no
+        network...) don't count as missing: the download reports them."""
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None            # a redirect to the storage means: present
+        opener = urllib.request.build_opener(NoRedirect)
+        missing = []
+        for name, url in self._release_files(tag).items():
+            request = urllib.request.Request(url, method="HEAD", headers=self._headers())
+            try:
+                opener.open(request, timeout=TIMEOUT_S).close()
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    missing.append(name)
+            except Exception as exc:
+                self.log(f"could not check {url}: {exc!r}")
+        return missing
+
     # ----- install --------------------------------------------------------
     def _install(self, tag):
         name = self.installer_name.format(version=tag.lstrip("v"))
-        base = f"https://github.com/{self.repo}/releases/download/{urllib.parse.quote(tag)}/"
+        files = self._release_files(tag)
         try:
-            expected = self._checksums(base + "SHA256SUMS.txt").get(name)
+            expected = self._checksums(files["SHA256SUMS.txt"]).get(name)
             if not expected:
                 raise RuntimeError(f"{name} is not listed in SHA256SUMS.txt")
             path = os.path.join(tempfile.gettempdir(), name)
-            actual = self._download(base + urllib.parse.quote(name), path)
+            actual = self._download(files[name], path)
             if actual != expected:
                 os.remove(path)
                 raise RuntimeError("the downloaded file does not match its checksum")
@@ -280,8 +331,12 @@ class Updater:
         self.quit_app()          # the installer replaces the running exe
 
     def _get(self, url):
-        request = urllib.request.Request(url, headers={"User-Agent": f"{self.app_name}/{self.current}"})
-        return urllib.request.urlopen(request, timeout=TIMEOUT_S)
+        request = urllib.request.Request(url, headers=self._headers())
+        try:
+            return urllib.request.urlopen(request, timeout=TIMEOUT_S)
+        except urllib.error.HTTPError as exc:
+            # name the file: a bare "404" doesn't say which one failed
+            raise RuntimeError(f"HTTP {exc.code} {exc.reason} for {url}") from exc
 
     def _checksums(self, url):
         """'<sha256>  <file name>' lines -> {file name: sha256}."""
