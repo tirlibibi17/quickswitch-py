@@ -25,8 +25,8 @@ Run:          python quickswitch.py            starts hidden (relaunches
                                                prints the log there
 Custom icon:  put a quickswitch.ico next to this script.
 Log file:     %APPDATA%\\QuickSwitchPy\\quickswitch.log
-Updates:      checked once a day (installed version), or with "Check for
-              updates..." in the tray menu (updater.py).
+Updates:      checked at startup and once a day (installed version), or with
+              "Check for updates..." in the tray menu (updater.py).
 """
 
 import ctypes
@@ -518,7 +518,7 @@ class QuickSwitch:
             "QuickSwitch", REPO, __version__, INSTALLER_NAME, UPDATE_STATE_PATH,
             quit_app=lambda: win32gui.PostMessage(self.hwnd, WM_APP_QUIT, 0, 0),
             log=log)
-        self.updater.start_daily_check()
+        self.updater.start_daily_check(on_start=True)
 
         # Tray icon (re-added if Explorer restarts and the taskbar is rebuilt)
         self.taskbar_created_msg = win32gui.RegisterWindowMessage("TaskbarCreated")

@@ -1,7 +1,8 @@
 """
 updater.py - "Check for updates" for a Windows app published as GitHub releases.
 
-Shared by Desk Clock and QuickSwitch (same file in both repositories).
+Shared by Desk Clock, QuickSwitch and Replicon Export (same file in each
+repository). Messages in English, or French with lang="fr".
 
     updater = Updater("Desk Clock", "tirlibibi17/desk-clock", __version__,
                       "DeskClock-Setup-{version}.exe", state_path, quit_app, log)
@@ -45,6 +46,7 @@ import webbrowser
 VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 CHECK_INTERVAL_S = 24 * 3600
 FIRST_CHECK_DELAY_S = 30          # leave the network and the app time to start
+STARTUP_CHECK_DELAY_S = 5         # on_start=True: check soon after the window opens
 TIMEOUT_S = 20
 
 # MessageBoxW flags and answers
@@ -54,15 +56,75 @@ MB_SETFOREGROUND, MB_TOPMOST = 0x10000, 0x40000
 IDYES, IDNO = 6, 7
 
 
+MESSAGES = {
+    "en": {
+        "check_failed": "Could not check for updates:\n{error}",
+        "no_release": "No release has been published yet.",
+        "not_release_build": "This copy was not built from a release (version: {current}).\n"
+                             "The latest release is {latest}.",
+        "up_to_date": "{app} {current} is up to date.",
+        "available": "{app} {latest} is available (you have {current}).\n\n"
+                     "Yes: download and install it now ({app} restarts)\n"
+                     "No: show what's new\n"
+                     "Cancel: not now",
+        "not_installed": "This copy is not the installed version (portable, or run from "
+                         "source): download the new version from the page that opens.",
+        "download_failed": "The update could not be downloaded:\n{error}\n\n"
+                           "The release page will open instead.",
+        "start_failed": "The installer could not be started:\n{error}",
+    },
+    "fr": {
+        "check_failed": "Impossible de vérifier les mises à jour :\n{error}",
+        "no_release": "Aucune version n'a encore été publiée.",
+        "not_release_build": "Cette copie ne vient pas d'une version publiée (version : {current}).\n"
+                             "La dernière version est la {latest}.",
+        "up_to_date": "{app} {current} est à jour.",
+        "available": "{app} {latest} est disponible (vous avez la {current}).\n\n"
+                     "Oui : la télécharger et l'installer maintenant ({app} redémarre)\n"
+                     "Non : voir les nouveautés\n"
+                     "Annuler : plus tard",
+        "not_installed": "Cette copie n'est pas la version installée (portable, ou lancée depuis "
+                         "les sources) : téléchargez la nouvelle version sur la page qui s'ouvre.",
+        "download_failed": "La mise à jour n'a pas pu être téléchargée :\n{error}\n\n"
+                           "La page de la version va s'ouvrir.",
+        "start_failed": "L'installeur n'a pas pu être lancé :\n{error}",
+    },
+}
+
+
 def parse_version(text):
     """'v1.2.3' or '1.2.3' -> (1, 2, 3); anything else -> None."""
     match = VERSION_RE.match((text or "").strip())
     return tuple(int(n) for n in match.groups()) if match else None
 
 
+def markdown_to_text(markdown):
+    """Release notes in Markdown -> readable plain text for a text box."""
+    lines = []
+    for line in markdown.replace("\r\n", "\n").split("\n"):
+        if re.match(r"^\s*<!--.*-->\s*$", line):
+            continue                                   # hidden markers
+        line = re.sub(r"\s\([0-9a-f]{7,40}\)$", "", line.rstrip())   # commit ids
+        line = re.sub(r"\*\*(.+?)\*\*", r"\1", line)                # bold
+        line = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", line)  # links
+        heading = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if heading:
+            if lines and lines[-1]:
+                lines.append("")
+            lines.append(heading.group(2).upper() if len(heading.group(1)) <= 2
+                         else heading.group(2))
+            continue
+        bullet = re.match(r"^(\s*)[-*]\s+(.*)$", line)
+        if bullet:
+            line = ("    – " if bullet.group(1) else "• ") + bullet.group(2)
+        lines.append(line)
+    text = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", text)
+
+
 class Updater:
     def __init__(self, app_name, repo, current_version, installer_name,
-                 state_path, quit_app, log=None):
+                 state_path, quit_app, log=None, lang="en", ask=None):
         """
         installer_name: release file name, with {version} for the number,
                         e.g. "DeskClock-Setup-{version}.exe"
@@ -70,6 +132,12 @@ class Updater:
         quit_app:       callable, safe to call from another thread, that
                         closes the app (the installer replaces it)
         log:            optional callable(str)
+        lang:           "en" or "fr" for the messages
+        ask:            optional callable(latest_version, fetch_notes) -> "install",
+                        "page" or "later", called from the updater's thread, to
+                        offer the update in the app's own dialog; fetch_notes()
+                        returns the release notes as plain text (may raise).
+                        Default: a Windows message box (Yes / No / Cancel).
         """
         self.app_name = app_name
         self.repo = repo
@@ -78,13 +146,20 @@ class Updater:
         self.state_path = state_path
         self.quit_app = quit_app
         self.log = log or (lambda message: None)
+        self.texts = MESSAGES.get(lang, MESSAGES["en"])
+        self.ask = ask
         self._busy = threading.Lock()
 
     # ----- public ---------------------------------------------------------
-    def start_daily_check(self):
-        """Automatic check FIRST_CHECK_DELAY_S after start, then once a day."""
+    def start_daily_check(self, on_start=False):
+        """Automatic check FIRST_CHECK_DELAY_S after start, then once a day.
+
+        With on_start=True the first check always runs, even if the last
+        one was less than a day ago."""
         def loop():
-            time.sleep(FIRST_CHECK_DELAY_S)
+            time.sleep(STARTUP_CHECK_DELAY_S if on_start else FIRST_CHECK_DELAY_S)
+            if on_start:
+                self._check(manual=False)
             while True:
                 if self._due():
                     self._check(manual=False)
@@ -117,11 +192,11 @@ class Updater:
             except Exception as exc:
                 self.log(f"update check failed: {exc!r}")
                 if manual:
-                    self._message(f"Could not check for updates:\n{exc}", MB_ICONWARNING)
+                    self._message(self._t("check_failed", error=exc), MB_ICONWARNING)
                 return
             if not tag:
                 if manual:
-                    self._message("No release has been published yet.", MB_ICONINFORMATION)
+                    self._message(self._t("no_release"), MB_ICONINFORMATION)
                 return
 
             latest, current = parse_version(tag), parse_version(self.current)
@@ -129,34 +204,42 @@ class Updater:
             self.log(f"update check: running {self.current}, latest {number}")
             if current is None:                 # run from source or a test build
                 if manual:
-                    self._message(f"This copy was not built from a release "
-                                  f"(version: {self.current}).\nThe latest release is {number}.",
-                                  MB_ICONINFORMATION)
+                    self._message(self._t("not_release_build", latest=number), MB_ICONINFORMATION)
                 return
             if latest is None or latest <= current:
                 if manual:
-                    self._message(f"{self.app_name} {self.current} is up to date.",
-                                  MB_ICONINFORMATION)
+                    self._message(self._t("up_to_date"), MB_ICONINFORMATION)
                 return
 
-            answer = self._message(
-                f"{self.app_name} {number} is available (you have {self.current}).\n\n"
-                f"Yes: download and install it now ({self.app_name} restarts)\n"
-                f"No: show what's new\n"
-                f"Cancel: not now",
-                MB_YESNOCANCEL | MB_ICONQUESTION)
+            if self.ask:
+                choice = self.ask(number, lambda: self.release_notes(tag))
+                answer = {"install": IDYES, "page": IDNO}.get(choice, 0)
+            else:
+                answer = self._message(self._t("available", latest=number),
+                                       MB_YESNOCANCEL | MB_ICONQUESTION)
             if answer == IDNO:
                 webbrowser.open(self.release_page(tag))
             elif answer == IDYES:
                 if self.is_installed():
                     self._install(tag)
                 else:
-                    self._message("This copy is not the installed version (portable, or run "
-                                  "from source): download the new version from the page "
-                                  "that opens.", MB_ICONINFORMATION)
+                    self._message(self._t("not_installed"), MB_ICONINFORMATION)
                     webbrowser.open(self.release_page(tag))
         finally:
             self._busy.release()
+
+    def release_notes(self, tag):
+        """Release notes of `tag` as plain text (GitHub API, one request).
+
+        Called only when the user asks for them, so the daily check stays
+        clear of the API's limit of 60 anonymous requests per hour."""
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}",
+            headers={"User-Agent": f"{self.app_name}/{self.current}",
+                     "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+            body = json.loads(response.read().decode("utf-8")).get("body") or ""
+        return markdown_to_text(body)
 
     def _latest_tag(self):
         """Tag of the latest release, from the redirect of /releases/latest."""
@@ -183,8 +266,7 @@ class Updater:
                 raise RuntimeError("the downloaded file does not match its checksum")
         except Exception as exc:
             self.log(f"update download failed: {exc!r}")
-            self._message(f"The update could not be downloaded:\n{exc}\n\n"
-                          f"The release page will open instead.", MB_ICONWARNING)
+            self._message(self._t("download_failed", error=exc), MB_ICONWARNING)
             webbrowser.open(self.release_page(tag))
             return
 
@@ -193,7 +275,7 @@ class Updater:
             subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
                               "/RELAUNCH=1"], close_fds=True)
         except OSError as exc:
-            self._message(f"The installer could not be started:\n{exc}", MB_ICONWARNING)
+            self._message(self._t("start_failed", error=exc), MB_ICONWARNING)
             return
         self.quit_app()          # the installer replaces the running exe
 
@@ -225,6 +307,9 @@ class Updater:
         return digest.hexdigest()
 
     # ----- helpers --------------------------------------------------------
+    def _t(self, key, **values):
+        return self.texts[key].format(app=self.app_name, current=self.current, **values)
+
     def _message(self, text, flags):
         """Windows message box, safe from any thread; returns the button id."""
         try:

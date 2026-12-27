@@ -69,7 +69,8 @@ The *Source code* archives on each release are added by GitHub automatically.
 
 ### Updates
 
-The installed version checks for a new release once a day, and
+The installed version checks for a new release at startup and then once a
+day while it runs, and
 **Check for updates...** in the tray menu checks at once (it also shows the
 running version). When a new version is out, QuickSwitch offers to install it,
 to show what's new, or to wait. Installing downloads the installer, checks
