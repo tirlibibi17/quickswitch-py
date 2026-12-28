@@ -270,16 +270,32 @@ def top_level_zorder():
     return out
 
 
+user32.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM,
+                                       wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]
+user32.SendMessageTimeoutW.restype = wt.LPARAM
+SMTO_ABORTIFHUNG = 0x0002
+
+
+def send_timeout(hwnd, msg, wparam, lparam, timeout_ms=500):
+    """SendMessage that gives up instead of hanging if the target is busy."""
+    result = ctypes.c_size_t(0)
+    ok = user32.SendMessageTimeoutW(hwnd, msg, wparam, lparam,
+                                    SMTO_ABORTIFHUNG, timeout_ms, ctypes.byref(result))
+    return result.value if ok else None
+
+
 def get_text(hwnd):
-    n = user32.SendMessageW(hwnd, win32con.WM_GETTEXTLENGTH, 0, 0)
+    n = send_timeout(hwnd, win32con.WM_GETTEXTLENGTH, 0, 0)
+    if not n:
+        return ""
     buf = ctypes.create_unicode_buffer(n + 1)
-    user32.SendMessageW(hwnd, win32con.WM_GETTEXT, n + 1, ctypes.addressof(buf))
+    send_timeout(hwnd, win32con.WM_GETTEXT, n + 1, ctypes.addressof(buf))
     return buf.value
 
 
 def set_text(hwnd, text):
     buf = ctypes.create_unicode_buffer(text)
-    user32.SendMessageW(hwnd, win32con.WM_SETTEXT, 0, ctypes.addressof(buf))
+    send_timeout(hwnd, win32con.WM_SETTEXT, 0, ctypes.addressof(buf))
 
 
 def process_exe(hwnd):
@@ -343,6 +359,14 @@ def is_file_dialog(hwnd):
     return find_filename_edit(hwnd) is not None
 
 
+def address_text(dlg):
+    """Text of the dialog's address bar ("Address: C:\\...") or None."""
+    for h in child_windows(dlg):
+        if class_name(h) == "ToolbarWindow32" and class_name(win32gui.GetParent(h)) == "Breadcrumb Parent":
+            return get_text(h)
+    return None
+
+
 def navigate_dialog(dlg, path):
     """Jump the dialog to `path` by typing it in the file name box + OK."""
     edit = find_filename_edit(dlg)
@@ -351,19 +375,45 @@ def navigate_dialog(dlg, path):
         return False
     old = get_text(edit)
     target = path if path.endswith("\\") else path + "\\"
+    addr_before = address_text(dlg)
     set_text(edit, target)
     try:
         ok = win32gui.GetDlgItem(dlg, win32con.IDOK)
     except win32gui.error:
         ok = 0
+    # Post the click instead of sending it: with a sent (synchronous) click,
+    # dialogs that make COM calls while handling OK, like WhatsApp's, fail with
+    # "an outgoing call cannot be made ... input-synchronous call".
     if ok:
-        user32.SendMessageW(ok, win32con.BM_CLICK, 0, 0)
+        win32gui.PostMessage(ok, win32con.BM_CLICK, 0, 0)
     else:
         win32gui.PostMessage(edit, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
         win32gui.PostMessage(edit, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-    time.sleep(0.05)
+
+    # Wait until the dialog has handled the click (address bar changed, or the
+    # dialog replaced the text we typed) before restoring the file name.
+    # Restoring too early would make the click act on the old file name.
+    confirmed = False
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        time.sleep(0.03)
+        if not win32gui.IsWindow(dlg) or not win32gui.IsWindow(edit):
+            return True
+        addr = address_text(dlg)
+        if addr_before is not None and addr is not None and addr != addr_before:
+            confirmed = True
+            break
+        if get_text(edit) != target:
+            confirmed = True
+            break
+    if not confirmed:
+        # Same folder as before, or the dialog is slow: give it a moment more
+        log("navigation not confirmed for", path)
+        time.sleep(0.2)
+    else:
+        time.sleep(0.05)
     # Put back whatever file name the user/app had typed
-    if win32gui.IsWindow(edit):
+    if win32gui.IsWindow(edit) and get_text(edit) in (target, ""):
         set_text(edit, old)
     log("navigated to", path)
     return True
