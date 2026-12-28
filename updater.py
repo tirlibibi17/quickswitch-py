@@ -1,8 +1,9 @@
 """
 updater.py - "Check for updates" for a Windows app published as GitHub releases.
 
-Shared by Desk Clock, QuickSwitch and Replicon Export (same file in each
-repository). Messages in English, or French with lang="fr".
+Shared by Desk Clock, QuickSwitch, Wireproxy UI and Replicon Export (same
+file in each repository: change it in one, copy it to the others).
+Messages in English, or French with lang="fr".
 
     updater = Updater("Desk Clock", "tirlibibi17/desk-clock", __version__,
                       "DeskClock-Setup-{version}.exe", state_path, quit_app, log)
@@ -15,8 +16,10 @@ How it works
     not the GitHub API, so it is not subject to the API's limit of 60
     anonymous requests per hour (shared by everyone behind the same
     company address).
-  * If a newer version exists, a Windows message box offers to install it,
-    to show what's new (the release page), or to wait.
+  * If a newer version exists, a Windows task dialog offers to install it
+    now or later, with a "Show what's new" section that loads the release
+    notes when opened, and a link to the release page. (An app can show its
+    own dialog instead with ask=; Replicon Export does.)
   * Install: the installer is downloaded to %TEMP%, checked against the
     SHA256SUMS.txt file published with the release, then started with
     /SILENT (progress window, no questions) and /RELAUNCH=1 (the installer
@@ -76,6 +79,19 @@ MESSAGES = {
         "not_ready": "{app} {latest} has been published, but its files are not "
                      "attached yet (missing: {missing}).\n\n"
                      "The release is probably still being built: try again in a few minutes.",
+        # update dialog (task dialog with a "what's new" section)
+        "dlg_title": "{app} update",
+        "dlg_main": "{app} {latest} is available",
+        "dlg_content": "You have version {current}. Installing it restarts {app}.",
+        "dlg_install": "Install now",
+        "dlg_later": "Later",
+        "dlg_show_notes": "Show what's new",
+        "dlg_hide_notes": "Hide what's new",
+        "dlg_loading": "Loading what's new…",
+        "dlg_no_notes": "(no notes for this version)",
+        "dlg_notes_failed": "What's new could not be loaded:\n{error}",
+        "dlg_more": "… (more on the release page)",
+        "dlg_footer": '<a href="page">Open the release page</a>',
     },
     "fr": {
         "check_failed": "Impossible de vérifier les mises à jour :\n{error}",
@@ -96,6 +112,18 @@ MESSAGES = {
                      "encore joints (manquants : {missing}).\n\n"
                      "La version est sans doute encore en cours de construction : "
                      "réessayez dans quelques minutes.",
+        "dlg_title": "Mise à jour de {app}",
+        "dlg_main": "{app} {latest} est disponible",
+        "dlg_content": "Vous avez la version {current}. L'installer redémarre {app}.",
+        "dlg_install": "Installer maintenant",
+        "dlg_later": "Plus tard",
+        "dlg_show_notes": "Afficher les nouveautés",
+        "dlg_hide_notes": "Masquer les nouveautés",
+        "dlg_loading": "Chargement des nouveautés…",
+        "dlg_no_notes": "(pas de notes pour cette version)",
+        "dlg_notes_failed": "Les nouveautés n'ont pas pu être chargées :\n{error}",
+        "dlg_more": "… (la suite sur la page de la version)",
+        "dlg_footer": '<a href="page">Ouvrir la page de la version</a>',
     },
 }
 
@@ -154,6 +182,167 @@ def markdown_to_text(markdown):
         lines.append(line)
     text = "\n".join(lines).strip()
     return re.sub(r"\n{3,}", "\n\n", text)
+
+
+# ----- update dialog: Windows task dialog with a "what's new" section --------
+NOTES_MAX_LINES = 40
+_comctl = None          # comctl32 v6 handle, once found
+
+
+def _comctl32_v6():
+    """comctl32.dll version 6, which has TaskDialogIndirect.
+
+    A PyInstaller exe asks for version 6 in its manifest; python.exe may not,
+    so fall back to an activation context made from a small manifest."""
+    global _comctl
+    if _comctl is not None:
+        return _comctl
+    try:
+        lib = ctypes.WinDLL("comctl32")
+        lib.TaskDialogIndirect                       # raises if only v5 is loaded
+        _comctl = lib
+        return lib
+    except (OSError, AttributeError):
+        pass
+    from ctypes import wintypes as wt
+
+    class ACTCTXW(ctypes.Structure):
+        _fields_ = [("cbSize", wt.ULONG), ("dwFlags", wt.DWORD), ("lpSource", wt.LPCWSTR),
+                    ("wProcessorArchitecture", wt.USHORT), ("wLangId", wt.USHORT),
+                    ("lpAssemblyDirectory", wt.LPCWSTR), ("lpResourceName", wt.LPCWSTR),
+                    ("lpApplicationName", wt.LPCWSTR), ("hModule", wt.HMODULE)]
+
+    manifest = os.path.join(tempfile.gettempdir(), "updater_comctl6.manifest")
+    with open(manifest, "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">'
+                '<dependency><dependentAssembly><assemblyIdentity type="win32" '
+                'name="Microsoft.Windows.Common-Controls" version="6.0.0.0" '
+                'processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>'
+                '</dependentAssembly></dependency></assembly>')
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateActCtxW.restype = wt.HANDLE
+    ctx = ACTCTXW(cbSize=ctypes.sizeof(ACTCTXW), lpSource=manifest)
+    handle = kernel32.CreateActCtxW(ctypes.byref(ctx))
+    if handle in (None, 0, -1, ctypes.c_void_p(-1).value):
+        raise OSError("could not activate Common Controls 6")
+    cookie = ctypes.c_size_t()
+    kernel32.ActivateActCtx(wt.HANDLE(handle), ctypes.byref(cookie))
+    kernel32.LoadLibraryW.restype = wt.HMODULE
+    module = kernel32.LoadLibraryW("comctl32.dll")   # the v6 copy, side by side
+    lib = ctypes.WinDLL("comctl32", handle=module)
+    lib.TaskDialogIndirect                           # still v5: let the caller fall back
+    _comctl = lib
+    return lib
+
+
+def task_dialog_ask(texts, app, latest, current, fetch_notes, open_page):
+    """Offer the update in a task dialog. Returns "install" or "later".
+
+    The expander ("Show what's new") loads the release notes the first time
+    it is opened, in the background, so the daily check never needs them.
+    Raises if task dialogs are not available (the caller falls back)."""
+    from ctypes import wintypes as wt
+    comctl = _comctl32_v6()
+    user32 = ctypes.WinDLL("user32")      # own instance: argtypes don't clash with the app's
+    user32.IsWindow.argtypes = [wt.HWND]
+    user32.SetForegroundWindow.argtypes = [wt.HWND]
+    user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, wt.UINT]
+    user32.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT,
+                                           wt.UINT, ctypes.POINTER(ctypes.c_size_t)]
+
+    class BUTTON(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [("nButtonID", ctypes.c_int), ("pszButtonText", wt.LPCWSTR)]
+
+    CALLBACK = ctypes.WINFUNCTYPE(ctypes.c_long, wt.HWND, wt.UINT, wt.WPARAM,
+                                  wt.LPARAM, ctypes.c_ssize_t)
+
+    class CONFIG(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [("cbSize", wt.UINT), ("hwndParent", wt.HWND), ("hInstance", wt.HINSTANCE),
+                    ("dwFlags", ctypes.c_int), ("dwCommonButtons", ctypes.c_int),
+                    ("pszWindowTitle", wt.LPCWSTR), ("pszMainIcon", ctypes.c_void_p),
+                    ("pszMainInstruction", wt.LPCWSTR), ("pszContent", wt.LPCWSTR),
+                    ("cButtons", wt.UINT), ("pButtons", ctypes.POINTER(BUTTON)),
+                    ("nDefaultButton", ctypes.c_int), ("cRadioButtons", wt.UINT),
+                    ("pRadioButtons", ctypes.c_void_p), ("nDefaultRadioButton", ctypes.c_int),
+                    ("pszVerificationText", wt.LPCWSTR), ("pszExpandedInformation", wt.LPCWSTR),
+                    ("pszExpandedControlText", wt.LPCWSTR),
+                    ("pszCollapsedControlText", wt.LPCWSTR), ("pszFooterIcon", ctypes.c_void_p),
+                    ("pszFooter", wt.LPCWSTR), ("pfCallback", CALLBACK),
+                    ("lpCallbackData", ctypes.c_ssize_t), ("cxWidth", wt.UINT)]
+
+    TDF_ENABLE_HYPERLINKS, TDF_ALLOW_DIALOG_CANCELLATION = 0x0001, 0x0008
+    TDF_EXPAND_FOOTER_AREA, TDF_POSITION_RELATIVE_TO_WINDOW = 0x0040, 0x1000
+    TDN_CREATED, TDN_HYPERLINK_CLICKED, TDN_EXPANDO_BUTTON_CLICKED = 0, 3, 10
+    TDM_SET_ELEMENT_TEXT, TDE_EXPANDED_INFORMATION = 0x0400 + 108, 1
+    TD_INFORMATION_ICON = 0x10000 - 3                # MAKEINTRESOURCEW(-3)
+    ID_INSTALL, ID_LATER = 100, 101
+    HWND_TOPMOST, SWP_NOSIZE_NOMOVE = -1, 0x0001 | 0x0002
+
+    keep = []                                       # buffers the dialog points to
+    state = {"loaded": False}
+
+    def set_notes(hwnd, text):
+        buf = ctypes.create_unicode_buffer(text)
+        keep.append(buf)
+        if user32.IsWindow(hwnd):
+            result = ctypes.c_size_t()
+            user32.SendMessageTimeoutW(wt.HWND(hwnd), TDM_SET_ELEMENT_TEXT,
+                                       TDE_EXPANDED_INFORMATION, ctypes.addressof(buf),
+                                       0x0002, 5000, ctypes.byref(result))
+
+    def load_notes(hwnd):
+        try:
+            text = fetch_notes() or texts["dlg_no_notes"]
+        except Exception as exc:
+            text = texts["dlg_notes_failed"].format(error=exc)
+        lines = text.split("\n")
+        if len(lines) > NOTES_MAX_LINES:
+            text = "\n".join(lines[:NOTES_MAX_LINES] + [texts["dlg_more"]])
+        set_notes(hwnd, text)
+
+    def callback(hwnd, msg, wparam, lparam, _data):
+        try:
+            if msg == TDN_CREATED:
+                user32.SetWindowPos(wt.HWND(hwnd), wt.HWND(HWND_TOPMOST), 0, 0, 0, 0,
+                                    SWP_NOSIZE_NOMOVE)
+                user32.SetForegroundWindow(wt.HWND(hwnd))
+            elif msg == TDN_EXPANDO_BUTTON_CLICKED and wparam and not state["loaded"]:
+                state["loaded"] = True
+                threading.Thread(target=load_notes, args=(hwnd,), daemon=True).start()
+            elif msg == TDN_HYPERLINK_CLICKED:
+                open_page()
+        except Exception:
+            pass
+        return 0
+
+    buttons = (BUTTON * 2)(BUTTON(ID_INSTALL, texts["dlg_install"]),
+                           BUTTON(ID_LATER, texts["dlg_later"]))
+    fill = dict(app=app, latest=latest, current=current)
+    cb = CALLBACK(callback)
+    config = CONFIG(
+        cbSize=ctypes.sizeof(CONFIG),
+        dwFlags=(TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION
+                 | TDF_EXPAND_FOOTER_AREA | TDF_POSITION_RELATIVE_TO_WINDOW),
+        pszWindowTitle=texts["dlg_title"].format(**fill),
+        pszMainIcon=TD_INFORMATION_ICON,
+        pszMainInstruction=texts["dlg_main"].format(**fill),
+        pszContent=texts["dlg_content"].format(**fill),
+        cButtons=2, pButtons=buttons, nDefaultButton=ID_INSTALL,
+        pszExpandedInformation=texts["dlg_loading"],
+        pszExpandedControlText=texts["dlg_hide_notes"],
+        pszCollapsedControlText=texts["dlg_show_notes"],
+        pszFooter=texts["dlg_footer"], pfCallback=cb)
+    pressed = ctypes.c_int(0)
+    comctl.TaskDialogIndirect.argtypes = [ctypes.POINTER(CONFIG), ctypes.POINTER(ctypes.c_int),
+                                          ctypes.c_void_p, ctypes.c_void_p]
+    hr = comctl.TaskDialogIndirect(ctypes.byref(config), ctypes.byref(pressed), None, None)
+    if hr != 0:
+        raise OSError(f"TaskDialogIndirect failed: 0x{hr & 0xFFFFFFFF:08X}")
+    return "install" if pressed.value == ID_INSTALL else "later"
 
 
 class Updater:
@@ -257,8 +446,16 @@ class Updater:
                 choice = self.ask(number, lambda: self.release_notes(tag))
                 answer = {"install": IDYES, "page": IDNO}.get(choice, 0)
             else:
-                answer = self._message(self._t("available", latest=number),
-                                       MB_YESNOCANCEL | MB_ICONQUESTION)
+                try:
+                    choice = task_dialog_ask(
+                        self.texts, self.app_name, number, self.current,
+                        lambda: self.release_notes(tag),
+                        lambda: webbrowser.open(self.release_page(tag)))
+                    answer = IDYES if choice == "install" else 0
+                except Exception as exc:        # very old Windows, odd setups
+                    self.log(f"task dialog unavailable ({exc!r}), using a message box")
+                    answer = self._message(self._t("available", latest=number),
+                                           MB_YESNOCANCEL | MB_ICONQUESTION)
             if answer == IDNO:
                 webbrowser.open(self.release_page(tag))
             elif answer == IDYES:
