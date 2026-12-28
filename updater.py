@@ -100,6 +100,32 @@ MESSAGES = {
 }
 
 
+def clean_child_env():
+    """
+    Environment for a program we start that must outlive us (the installer,
+    which then starts the new exe). A PyInstaller one-file exe leaves
+    _PYI_* / _MEIPASS2 variables that tell a frozen child to reuse its temporary
+    _MEI folder; that folder is deleted when we quit, so the new exe would fail
+    with "Failed to load Python DLL ... _MEIxxxx\\python3xx.dll".
+    """
+    env = {k: v for k, v in os.environ.items()
+           if not (k.upper().startswith("_PYI_") or k.upper() == "_MEIPASS2")}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # PyInstaller >= 6.10
+    if getattr(sys, "frozen", False) and sys.platform == "win32":
+        # The bootloader points the DLL search path at _MEI; don't pass it on
+        try:
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
+        except Exception:
+            pass
+        # PATH may have had the _MEI folder prepended too
+        mei = getattr(sys, "_MEIPASS", None)
+        if mei and "PATH" in env:
+            env["PATH"] = os.pathsep.join(
+                p for p in env["PATH"].split(os.pathsep)
+                if os.path.normcase(p.rstrip("\\")) != os.path.normcase(mei.rstrip("\\")))
+    return env
+
+
 def parse_version(text):
     """'v1.2.3' or '1.2.3' -> (1, 2, 3); anything else -> None."""
     match = VERSION_RE.match((text or "").strip())
@@ -324,7 +350,7 @@ class Updater:
         self.log(f"starting installer {path}")
         try:
             subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
-                              "/RELAUNCH=1"], close_fds=True)
+                              "/RELAUNCH=1"], close_fds=True, env=clean_child_env())
         except OSError as exc:
             self._message(self._t("start_failed", error=exc), MB_ICONWARNING)
             return
