@@ -1,7 +1,9 @@
 name: Release notes
 
 # Writes the release notes from the git history: the changes of this
-# version (with details), then every earlier release of the same major
+# version (with details), the changes of the shared updater if this version
+# packs another one than the version before, then every earlier release of the
+# same major
 # version. Text written by hand on the release page is kept under "Notes".
 #  - Runs by itself when a release is published on GitHub's website.
 #  - To refresh an existing release: Actions > Release notes > Run workflow,
@@ -31,8 +33,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          EVENT: ${{ github.event_name }}
         run: |
           gh release view "$TAG" --json body --jq .body > existing.md
-          python3 tools/release_notes.py "$TAG" --existing existing.md > release-notes.md
+          updater=""
+          if [ "$EVENT" = "release" ]; then
+            # The build started by the same event packs this version. When an
+            # older release is refreshed, the version is not known: leave it out,
+            # unless the notes already have it.
+            updater=$(gh api repos/tirlibibi17/app-updater/releases/latest --jq .tag_name)
+          fi
+          python3 tools/release_notes.py "$TAG" --existing existing.md --updater "$updater" > release-notes.md
           gh release edit "$TAG" --notes-file release-notes.md
           cat release-notes.md >> "$GITHUB_STEP_SUMMARY"

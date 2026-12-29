@@ -107,6 +107,7 @@ jobs:
           else
             # Notes from the git history (a release created here does not start
             # the "Release notes" workflow, so they are written now)
-            python tools/release_notes.py "$tag" > release-notes.md
+            updater=$(python -c "from importlib.metadata import version; print(version('app-updater'))")
+            python tools/release_notes.py "$tag" --updater "$updater" > release-notes.md
             gh release create "$tag" dist/QuickSwitch.exe dist/QuickSwitch-Setup-*.exe dist/SHA256SUMS.txt --title "QuickSwitch $tag" --notes-file release-notes.md
           fi
