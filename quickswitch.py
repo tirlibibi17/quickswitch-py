@@ -367,8 +367,101 @@ def address_text(dlg):
     return None
 
 
+def is_folder_picker(dlg):
+    """True for a "Select folder" dialog (e.g. VS Code's Open Folder).
+
+    Open and Save dialogs have a file type list (combo box id 1136); folder
+    pickers don't. In a folder picker, typing a path in the bottom box and
+    pressing OK selects that folder and closes the dialog, so navigation has
+    to go through the address bar instead."""
+    for h in child_windows(dlg):
+        if (win32gui.GetDlgCtrlID(h) == 1136 and class_name(h) == "ComboBox"
+                and win32gui.IsWindowVisible(h)):
+            return False
+    return True
+
+
+def address_edit(dlg):
+    """The (normally hidden) edit box of the dialog's address bar."""
+    for h in child_windows(dlg):
+        if class_name(h) != "Edit":
+            continue
+        p = win32gui.GetParent(h)
+        while p and p != dlg:
+            if class_name(p) == "Address Band Root":
+                return h
+            p = win32gui.GetParent(p)
+    return None
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hwndActive", wt.HWND),
+                ("hwndFocus", wt.HWND), ("hwndCapture", wt.HWND), ("hwndMenuOwner", wt.HWND),
+                ("hwndMoveSize", wt.HWND), ("hwndCaret", wt.HWND), ("rcCaret", wt.RECT)]
+
+
+def focused_window(hwnd):
+    """The control that has the keyboard focus in hwnd's thread, or None."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    thread = user32.GetWindowThreadProcessId(hwnd, None)
+    if thread and user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+        return info.hwndFocus
+    return None
+
+
+def wait_address_change(dlg, before, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(0.03)
+        if not win32gui.IsWindow(dlg):
+            return True
+        now = address_text(dlg)
+        if before is not None and now is not None and now != before:
+            return True
+    return False
+
+
+def type_in_address_bar(edit, path):
+    set_text(edit, path)
+    win32gui.PostMessage(edit, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0x001C0001)
+    win32gui.PostMessage(edit, win32con.WM_KEYUP, win32con.VK_RETURN, 0xC01C0001)
+
+
+def navigate_folder_picker(dlg, path):
+    """Jump a folder picker to `path` through its address bar."""
+    before = address_text(dlg)
+    edit = address_edit(dlg)
+    if edit:
+        type_in_address_bar(edit, path)
+        if wait_address_change(dlg, before, 1.0):
+            log("navigated (address bar) to", path)
+            return True
+    # The address bar may only react once it is in edit mode: F4 opens it
+    # (works in every language), then type into whatever got the focus.
+    log("address bar did not react, trying F4")
+    force_foreground(dlg)
+    win32api.keybd_event(win32con.VK_F4, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_F4, 0, win32con.KEYEVENTF_KEYUP, 0)
+    focus = None
+    for _ in range(20):
+        time.sleep(0.03)
+        focus = focused_window(dlg)
+        if focus and class_name(focus) == "Edit" and focus != find_filename_edit(dlg):
+            break
+        focus = None
+    if not focus:
+        log("could not reach the address bar of the folder picker")
+        return False
+    type_in_address_bar(focus, path)
+    ok = wait_address_change(dlg, before, 1.5)
+    log("navigated (F4) to" if ok else "navigation not confirmed (F4) for", path)
+    return ok
+
+
 def navigate_dialog(dlg, path):
     """Jump the dialog to `path` by typing it in the file name box + OK."""
+    if is_folder_picker(dlg):
+        return navigate_folder_picker(dlg, path)
     edit = find_filename_edit(dlg)
     if not edit:
         log("no filename edit in dialog")
