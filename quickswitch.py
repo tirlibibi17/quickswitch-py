@@ -410,52 +410,75 @@ def focused_window(hwnd):
 
 
 def wait_address_change(dlg, before, timeout):
+    """"changed", "closed" (the dialog went away) or "timeout"."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         time.sleep(0.03)
-        if not win32gui.IsWindow(dlg):
-            return True
+        if not win32gui.IsWindow(dlg) or not win32gui.IsWindowVisible(dlg):
+            return "closed"
         now = address_text(dlg)
-        if before is not None and now is not None and now != before:
-            return True
-    return False
+        if before is not None and now and now != before:
+            return "changed"
+    return "timeout"
 
 
-def type_in_address_bar(edit, path):
-    set_text(edit, path)
-    win32gui.PostMessage(edit, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0x001C0001)
-    win32gui.PostMessage(edit, win32con.WM_KEYUP, win32con.VK_RETURN, 0xC01C0001)
+def press_keys(*vks):
+    """Real key presses, for the window that has the focus."""
+    for vk in vks:
+        win32api.keybd_event(vk, 0, 0, 0)
+    for vk in reversed(vks):
+        win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+def focused_address_edit(dlg):
+    """The address bar's edit box if it has the focus in the active dialog."""
+    if user32.GetForegroundWindow() != dlg:
+        return None
+    edit = address_edit(dlg)
+    return edit if edit and focused_window(dlg) == edit else None
 
 
 def navigate_folder_picker(dlg, path):
-    """Jump a folder picker to `path` through its address bar."""
+    """Jump a folder picker to `path` through its address bar.
+
+    The address bar must really have the focus when Enter is pressed: an
+    Enter that reaches the dialog any other way presses its default button,
+    "Select folder", which closes the dialog."""
     before = address_text(dlg)
-    edit = address_edit(dlg)
-    if edit:
-        type_in_address_bar(edit, path)
-        if wait_address_change(dlg, before, 1.0):
-            log("navigated (address bar) to", path)
-            return True
-    # The address bar may only react once it is in edit mode: F4 opens it
-    # (works in every language), then type into whatever got the focus.
-    log("address bar did not react, trying F4")
-    force_foreground(dlg)
-    win32api.keybd_event(win32con.VK_F4, 0, 0, 0)
-    win32api.keybd_event(win32con.VK_F4, 0, win32con.KEYEVENTF_KEYUP, 0)
-    focus = None
-    for _ in range(20):
-        time.sleep(0.03)
-        focus = focused_window(dlg)
-        if focus and class_name(focus) == "Edit" and focus != find_filename_edit(dlg):
-            break
-        focus = None
-    if not focus:
-        log("could not reach the address bar of the folder picker")
-        return False
-    type_in_address_bar(focus, path)
-    ok = wait_address_change(dlg, before, 1.5)
-    log("navigated (F4) to" if ok else "navigation not confirmed (F4) for", path)
-    return ok
+    for name, keys in (("Ctrl+L", (win32con.VK_CONTROL, ord("L"))),
+                       ("F4", (win32con.VK_F4,))):
+        force_foreground(dlg)
+        deadline = time.time() + 0.5
+        while user32.GetForegroundWindow() != dlg and time.time() < deadline:
+            time.sleep(0.02)
+        if user32.GetForegroundWindow() != dlg:
+            log("could not activate the folder picker")
+            return False
+        press_keys(*keys)
+        edit = None
+        deadline = time.time() + 0.7
+        while not edit and time.time() < deadline:
+            time.sleep(0.03)
+            edit = focused_address_edit(dlg)
+        if not edit:
+            log(f"{name} did not open the address bar")
+            continue
+        set_text(edit, path)
+        if (os.path.normcase(get_text(edit)) != os.path.normcase(path)
+                or focused_address_edit(dlg) != edit):
+            log("address bar lost the focus or the path, Enter not pressed")
+            continue
+        press_keys(win32con.VK_RETURN)
+        result = wait_address_change(dlg, before, 1.5)
+        if result == "changed":
+            log(f"navigated (address bar, {name}) to", path)
+        elif result == "closed":
+            log("the folder picker closed instead of navigating to", path)
+        else:
+            log("navigation not confirmed (already in this folder?):", path)
+        return result == "changed"
+    log("could not reach the address bar of the folder picker")
+    return False
 
 
 def dump_dialog(dlg):
