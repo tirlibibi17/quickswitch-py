@@ -458,9 +458,27 @@ def navigate_folder_picker(dlg, path):
     return ok
 
 
+def dump_dialog(dlg):
+    """Log the dialog's controls (--console only), to diagnose odd dialogs."""
+    if not CONSOLE:
+        return
+    log(f"dialog {dlg:#x} class={class_name(dlg)!r} title={win32gui.GetWindowText(dlg)!r}")
+    for h in child_windows(dlg):
+        depth, p = 0, win32gui.GetParent(h)
+        while p and p != dlg and depth < 20:
+            depth, p = depth + 1, win32gui.GetParent(p)
+        text = get_text(h) if class_name(h) in ("Edit", "Static", "Button", "ComboBox",
+                                                 "ToolbarWindow32") else ""
+        log(f"  {'  ' * depth}{class_name(h)} id={win32gui.GetDlgCtrlID(h)} "
+            f"visible={bool(win32gui.IsWindowVisible(h))} text={text[:60]!r}")
+
+
 def navigate_dialog(dlg, path):
     """Jump the dialog to `path` by typing it in the file name box + OK."""
-    if is_folder_picker(dlg):
+    dump_dialog(dlg)
+    picker = is_folder_picker(dlg)
+    log("dialog kind:", "folder picker (address bar)" if picker else "file dialog (file name box)")
+    if picker:
         return navigate_folder_picker(dlg, path)
     edit = find_filename_edit(dlg)
     if not edit:
