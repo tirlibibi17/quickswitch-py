@@ -1,0 +1,21 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+
+        {
+            "name": "QuickSwitch (debug)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/quickswitch.py",
+            "args": ["--console"],
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "New release",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/tools/new_release.py",
+            "console": "integratedTerminal"
+        }
+    ]
+}
